@@ -1,8 +1,12 @@
 import Redis from "ioredis";
 import { envConfig } from "../../config/env.config";
-import { getRedisClientOptions } from "./redis-connection";
+import {
+  createRedisRetryStrategy,
+  getRedisClientOptions,
+} from "./redis-connection";
 
 let generalClient: Redis | null = null;
+let hasConnectedOnce = false;
 
 export function isRedisConnected(): boolean {
   if (!envConfig.redis.enabled || !generalClient) return false;
@@ -16,26 +20,31 @@ export function isRedisConnected(): boolean {
 export function getRedisClient(): Redis | null {
   if (!envConfig.redis.enabled) return null;
 
-  if (
-    generalClient &&
-    ((generalClient as any).status === "end" ||
-      (generalClient as any).status === "close")
-  ) {
+  // Only discard the client once ioredis permanently ends; "close" precedes automatic reconnects.
+  if (generalClient && (generalClient as any).status === "end") {
     generalClient = null;
+    hasConnectedOnce = false;
   }
 
   if (!generalClient) {
     try {
-      const conn = getRedisClientOptions();
+      const conn = getRedisClientOptions({
+        retryStrategy: createRedisRetryStrategy(() => hasConnectedOnce),
+      });
       generalClient = conn.url
         ? new Redis(conn.url, conn.options)
         : new Redis(conn.options);
+
+      generalClient.on("ready", () => {
+        hasConnectedOnce = true;
+      });
 
       generalClient.on("error", () => {
         // Suppress unhandled crash logs on reconnect/timeout
       });
     } catch {
       generalClient = null;
+      hasConnectedOnce = false;
     }
   }
 
@@ -78,6 +87,7 @@ export async function initRedisClient(): Promise<Redis | null> {
       // Bỏ qua lỗi ngắt kết nối
     }
     generalClient = null;
+    hasConnectedOnce = false;
     return null;
   }
   return client;
